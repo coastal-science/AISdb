@@ -12,7 +12,7 @@ from datetime import timedelta
 import numpy as np
 from pyproj import Transformer, Geod
 
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicSpline, interp1d
 
 _TO_MERCATOR = Transformer.from_crs(4326, 3857, always_xy=True)
 _FROM_MERCATOR = Transformer.from_crs(3857, 4326, always_xy=True)
@@ -23,10 +23,14 @@ def _interp1d(sample_x, xp, fp):
 
 
 def _intervals(track, step: timedelta) -> np.ndarray:
+    # OKirsebom 2026-12-10: Code improvement
+    # Ensure tracks share the same interpolation points (to avoid temporal offset between tracks)
+    step_size = int(step.total_seconds())
+    start = (track["time"][0] // step_size) * step_size
     intervals = np.arange(
-        start=track["time"][0],
-        stop=track["time"][-1] + int(step.total_seconds()),
-        step=int(step.total_seconds()),
+        start=start,
+        stop=track["time"][-1] + step_size,
+        step=step_size,
     ).astype(int)
     assert len(intervals) >= 1
     return intervals
@@ -38,6 +42,39 @@ def np_interp_linear(track, key, intervals):
     return _interp1d(
         intervals.astype(int), track["time"].astype(int), track[key].astype(float)
     )
+
+
+def np_interp_linear_angle(track, key, intervals):
+    """
+    OKirsebom 2026.12.10: Bug fix
+    When interpolating angles, properly handle 0-2pi discontinuity.
+    """
+    assert key in ("course", "heading"), "linear_angle interpolation only applicable for course and heading"
+
+    # times at which we want to interpolate
+    times = track["time"].astype(int)
+
+    # convert to radians
+    angles_rad = np.radians(track[key]).astype(float)
+
+    # compute directional vectors, shape (N,2)
+    vectors = np.stack([np.cos(angles_rad), np.sin(angles_rad)], axis=-1)
+
+    # obtain linear interpolation function
+    interp_fcn = interp1d(times, vectors, axis=0)
+
+    # interpolate at desired times
+    interp_vectors = interp_fcn(intervals.astype(int))
+
+    # convert back to angles
+    interp_angles_rad = np.arctan2(interp_vectors[:, 1], interp_vectors[:, 0])
+
+    # shift from -pi to +pi to 0 to 2pi
+    idx = (interp_angles_rad < 0)
+    interp_angles_rad[idx] += 2 * np.pi
+
+    # convert to degrees
+    return np.degrees(interp_angles_rad)
 
 
 def _interp_position_linear(
@@ -109,10 +146,17 @@ def interp_time(tracks, step: timedelta = timedelta(minutes=10)):
         )
         if "lon" in track["dynamic"] or "lat" in track["dynamic"]:
             itr["lon"], itr["lat"] = _interp_position_linear(track, intervals)
+        
         for key in track["dynamic"]:
             if key == "time" or key in itr:
                 continue
-            itr[key] = np_interp_linear(track, key, intervals)
+
+            elif key in ["course", "heading"]:
+                itr[key] = np_interp_linear_angle(track, key, intervals)
+
+            else:
+                itr[key] = np_interp_linear(track, key, intervals)
+    
         yield itr
 
     return

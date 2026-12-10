@@ -293,8 +293,16 @@ def decode_msgs(
             with open(os.path.join(sqlpath, "psql_createtable_static.sql"), "r") as f:
                 create_static_table_stmt = f.read()
         for month in months:
-            dbconn.execute(create_dynamic_table_stmt.format(month))
-            dbconn.execute(create_static_table_stmt.format(month))
+            # Bug fix: OKirsebom 2026-12-10
+            # If a database already contains data for a given month, an attempt to add 
+            # more data for the same month triggers an error, because tables for the 
+            # month already exist and do not need to be created.
+            try:
+                dbconn.execute(create_dynamic_table_stmt.format(month))
+                dbconn.execute(create_static_table_stmt.format(month))
+            except psycopg.DatabaseError:
+                continue
+                
             if not raw_insertion:
                 dbconn.drop_indexes(month, verbose, timescaledb)
 
