@@ -49,7 +49,8 @@ def np_interp_linear_angle(track, key, intervals):
     OKirsebom 2026.12.10: Bug fix
     When interpolating angles, properly handle 0-2pi discontinuity.
     """
-    assert key in ("course", "heading"), "linear_angle interpolation only applicable for course and heading"
+    assert key in ("cog", "heading"), "linear_angle interpolation only applicable for course (cog) and heading"
+    assert len(track["time"]) == len(track[key])
 
     # times at which we want to interpolate
     times = track["time"].astype(int)
@@ -61,7 +62,7 @@ def np_interp_linear_angle(track, key, intervals):
     vectors = np.stack([np.cos(angles_rad), np.sin(angles_rad)], axis=-1)
 
     # obtain linear interpolation function
-    interp_fcn = interp1d(times, vectors, axis=0)
+    interp_fcn = interp1d(times, vectors, axis=0, bounds_error=False, fill_value=(vectors[0], vectors[-1]))
 
     # interpolate at desired times
     interp_vectors = interp_fcn(intervals.astype(int))
@@ -132,6 +133,17 @@ def interp_time(tracks, step: timedelta = timedelta(minutes=10)):
 
     """
     for track in tracks:
+
+        # OKirsebom 2026-12-10: bug fix
+        # Ensure time axis is stricly increasing
+        values, first_indices = np.unique(track["time"], return_index=True)
+        track["time"] = track["time"][first_indices]
+        for key in track["dynamic"]:
+            if key == "time":
+                continue
+
+            track[key] = track[key][first_indices]
+
         if track["time"].size <= 1:
             warnings.warn("cannot interpolate track of length 1, skipping...")
             continue
@@ -151,7 +163,7 @@ def interp_time(tracks, step: timedelta = timedelta(minutes=10)):
             if key == "time" or key in itr:
                 continue
 
-            elif key in ["course", "heading"]:
+            elif key in ["cog", "heading"]:
                 itr[key] = np_interp_linear_angle(track, key, intervals)
 
             else:
